@@ -14,7 +14,7 @@ import com.github.mikephil.charting.data.Entry
 import com.github.mikephil.charting.data.ScatterData
 import com.github.mikephil.charting.data.ScatterDataSet
 import com.github.mikephil.charting.interfaces.datasets.IScatterDataSet
-import com.vix.stockcorr.data.StooqClient
+import com.vix.stockcorr.data.MarketDataClient
 import com.vix.stockcorr.data.Symbols
 import com.vix.stockcorr.databinding.ActivityMainBinding
 import com.vix.stockcorr.ui.CorrelationAdapter
@@ -30,7 +30,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
     private val vm: CorrelationViewModel by viewModels()
-    private val stooq = StooqClient()
+    private val market = MarketDataClient()
     private lateinit var adapter: CorrelationAdapter
     private var lastReady: UiState.Ready? = null
 
@@ -103,8 +103,9 @@ class MainActivity : AppCompatActivity() {
             is UiState.Ready -> {
                 lastReady = state
                 adapter.submit(state.items)
-                binding.statusText.text =
-                    "หุ้น ${state.items.size} ตัว · ช่วง ${state.period} วัน · เรียงตาม |corr|"
+                val base = "หุ้น ${state.items.size} ตัว · ช่วง ${state.period} วัน · เรียงตาม |corr|"
+                binding.statusText.text = if (state.failed.isEmpty()) base
+                else "$base · ดึงไม่ได้: ${state.failed.joinToString(",")}"
                 renderScatterOverview(state.items)
             }
         }
@@ -150,14 +151,21 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderScatterFor(item: StockCorrelation) {
         val period = lastReady?.period ?: 90
+        val range = when {
+            period <= 30 -> "3mo"
+            period <= 90 -> "6mo"
+            else -> "1y"
+        }
         lifecycleScope.launch {
             binding.statusText.text = "กำลังโหลด scatter ของ ${item.symbol}…"
             val (xs, ys) = withContext(Dispatchers.IO) {
-                val idx = stooq.fetchDaily(Symbols.INDEX_TICKER).takeLast(period + 1)
-                val sto = stooq.fetchDaily(item.symbol).takeLast(period + 1)
-                val xr = Correlation.logReturns(idx)
-                val yr = Correlation.logReturns(sto)
-                Correlation.alignedReturns(xr, yr)
+                runCatching {
+                    val idx = market.fetchDaily(Symbols.INDEX_TICKER, range).takeLast(period + 1)
+                    val sto = market.fetchDaily(item.symbol, range).takeLast(period + 1)
+                    val xr = Correlation.logReturns(idx)
+                    val yr = Correlation.logReturns(sto)
+                    Correlation.alignedReturns(xr, yr)
+                }.getOrElse { DoubleArray(0) to DoubleArray(0) }
             }
             if (xs.isEmpty()) {
                 binding.statusText.text = "ไม่พบข้อมูลสำหรับ ${item.symbol}"

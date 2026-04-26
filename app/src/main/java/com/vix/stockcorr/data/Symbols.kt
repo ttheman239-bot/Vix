@@ -1,7 +1,8 @@
 package com.vix.stockcorr.data
 
 object Symbols {
-    const val INDEX_TICKER = "^spx"
+    /** Internal canonical symbol for the index. */
+    const val INDEX_TICKER = "^SPX"
     const val INDEX_LABEL = "S&P 500"
 
     val TOP_SP500: List<Pair<String, String>> = listOf(
@@ -37,8 +38,9 @@ object Symbols {
         "WMT" to "Walmart"
     )
 
-    fun stooqTicker(symbol: String): String {
-        if (symbol.startsWith("^")) return symbol
-        return symbol.lowercase().replace('-', '.') + ".us"
+    /** Convert canonical symbol → Yahoo Finance ticker. */
+    fun yahooTicker(symbol: String): String = when (symbol) {
+        "^SPX" -> "^GSPC"
+        else -> symbol
     }
 }

@@ -2,8 +2,7 @@ package com.vix.stockcorr.ui
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.vix.stockcorr.data.DailyBar
-import com.vix.stockcorr.data.StooqClient
+import com.vix.stockcorr.data.MarketDataClient
 import com.vix.stockcorr.data.Symbols
 import com.vix.stockcorr.util.Correlation
 import kotlinx.coroutines.Dispatchers
@@ -26,13 +25,17 @@ data class StockCorrelation(
 sealed interface UiState {
     data object Idle : UiState
     data class Loading(val progress: Int, val total: Int) : UiState
-    data class Ready(val period: Int, val items: List<StockCorrelation>) : UiState
+    data class Ready(
+        val period: Int,
+        val items: List<StockCorrelation>,
+        val failed: List<String>
+    ) : UiState
     data class Error(val message: String) : UiState
 }
 
 class CorrelationViewModel : ViewModel() {
 
-    private val client = StooqClient()
+    private val client = MarketDataClient()
 
     private val _state = MutableStateFlow<UiState>(UiState.Idle)
     val state: StateFlow<UiState> = _state.asStateFlow()
@@ -51,9 +54,17 @@ class CorrelationViewModel : ViewModel() {
                 val total = all.size + 1
                 _state.value = UiState.Loading(0, total)
 
-                val indexBars = withContext(Dispatchers.IO) { client.fetchDaily(Symbols.INDEX_TICKER) }
-                if (indexBars.isEmpty()) {
-                    _state.value = UiState.Error("ดึงข้อมูล S&P 500 ไม่สำเร็จ")
+                val range = when {
+                    period <= 30 -> "3mo"
+                    period <= 90 -> "6mo"
+                    else -> "1y"
+                }
+
+                val indexBars = withContext(Dispatchers.IO) {
+                    client.fetchDaily(Symbols.INDEX_TICKER, range)
+                }
+                if (indexBars.size < 2) {
+                    _state.value = UiState.Error("ดึงข้อมูล S&P 500 (^GSPC) ไม่สำเร็จ")
                     return@launch
                 }
                 _state.value = UiState.Loading(1, total)
@@ -64,23 +75,33 @@ class CorrelationViewModel : ViewModel() {
                 val results = withContext(Dispatchers.IO) {
                     val deferred = all.map { (sym, name) ->
                         async {
-                            val bars = client.fetchDaily(sym)
-                            val trimmed = bars.takeLast(period + 1)
-                            val ret = Correlation.logReturns(trimmed)
-                            val (x, y) = Correlation.alignedReturns(indexRet, ret)
-                            val corr = Correlation.pearson(x, y)
-                            val beta = Correlation.beta(x, y)
-                            StockCorrelation(sym, name, corr, beta, x.size)
+                            runCatching {
+                                val bars = client.fetchDaily(sym, range).takeLast(period + 1)
+                                val ret = Correlation.logReturns(bars)
+                                val (x, y) = Correlation.alignedReturns(indexRet, ret)
+                                val corr = Correlation.pearson(x, y)
+                                val beta = Correlation.beta(x, y)
+                                StockCorrelation(sym, name, corr, beta, x.size)
+                            }.getOrElse {
+                                StockCorrelation(sym, name, Double.NaN, Double.NaN, 0)
+                            }
                         }
                     }
                     deferred.awaitAll()
                 }
 
-                val sorted = results
-                    .filter { !it.correlation.isNaN() }
+                val good = results
+                    .filter { !it.correlation.isNaN() && it.sampleSize >= 5 }
                     .sortedByDescending { kotlin.math.abs(it.correlation) }
+                val failed = results
+                    .filter { it.correlation.isNaN() || it.sampleSize < 5 }
+                    .map { it.symbol }
 
-                _state.value = UiState.Ready(period, sorted)
+                if (good.isEmpty()) {
+                    _state.value = UiState.Error("ไม่ได้ข้อมูลหุ้นเลย (network/หรือ Yahoo block)")
+                } else {
+                    _state.value = UiState.Ready(period, good, failed)
+                }
             } catch (t: Throwable) {
                 _state.value = UiState.Error(t.message ?: "เกิดข้อผิดพลาด")
             }
