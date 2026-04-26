@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Vix S&amp;P500 Correlation</string>
+    <string name="title_correlation">Correlation vs S&amp;P 500 (^SPX)</string>
+    <string name="loading">กำลังดึงข้อมูลหุ้น…</string>
+    <string name="refresh">รีเฟรช</string>
+    <string name="period_label">ช่วงข้อมูล (วัน):</string>
+</resources>
