@@ -10,6 +10,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     name: Build debug APK
@@ -32,6 +36,15 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x ./gradlew
 
+      - name: Read version from gradle.properties
+        id: version
+        run: |
+          V=$(grep '^VERSION_NAME=' gradle.properties | cut -d= -f2 | tr -d '[:space:]')
+          if [ -z "$V" ]; then echo "VERSION_NAME missing"; exit 1; fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "tag=v$V"     >> "$GITHUB_OUTPUT"
+          echo "Building Vix v$V"
+
       - name: Cache Gradle
         uses: actions/cache@v4
         with:
@@ -44,34 +57,55 @@ jobs:
       - name: Build debug APK
         run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
 
-      - name: Rename APK
+      - name: Stage APK with version in filename
+        id: apk
         run: |
           mkdir -p out
-          cp app/build/outputs/apk/debug/app-debug.apk out/Vix-StockCorrelation-debug.apk
+          NAME="Vix-StockCorrelation-v${{ steps.version.outputs.version }}-debug.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "out/$NAME"
           ls -la out/
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Vix-StockCorrelation-debug-apk
-          path: out/Vix-StockCorrelation-debug.apk
+          name: ${{ steps.apk.outputs.name }}
+          path: out/${{ steps.apk.outputs.name }}
           if-no-files-found: error
 
-      - name: Publish "latest" release
+      # 1) Versioned, immutable release: v0.2.0 -> permanent download link
+      - name: Publish versioned release
+        if: github.ref == 'refs/heads/claude/stock-correlation-android-app-zwli2'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: ${{ steps.version.outputs.tag }}
+          body: |
+            Vix S&P 500 Correlation — version `${{ steps.version.outputs.tag }}`
+            Built from commit ${{ github.sha }}.
+
+            APK: `${{ steps.apk.outputs.name }}`
+          files: out/${{ steps.apk.outputs.name }}
+          draft: false
+          prerelease: true
+          make_latest: false
+          fail_on_unmatched_files: true
+
+      # 2) Rolling "latest" pointer: always serves the freshest APK
+      - name: Update "latest" release
         if: github.ref == 'refs/heads/claude/stock-correlation-android-app-zwli2'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: Latest debug build
+          name: Latest debug build (${{ steps.version.outputs.tag }})
           body: |
-            Vix S&P 500 Correlation — debug APK
+            Rolling "latest" debug build · currently `${{ steps.version.outputs.tag }}`
             Built from commit ${{ github.sha }}.
 
-            Install on Android:
-            1. Download `Vix-StockCorrelation-debug.apk` below.
-            2. Allow "Install unknown apps" for your browser/file manager.
-            3. Tap the APK to install.
-          files: out/Vix-StockCorrelation-debug.apk
+            For a permanent link to this exact build use:
+            https://github.com/${{ github.repository }}/releases/tag/${{ steps.version.outputs.tag }}
+          files: out/${{ steps.apk.outputs.name }}
           draft: false
           prerelease: true
           make_latest: true
+          fail_on_unmatched_files: true
